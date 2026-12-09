@@ -130,12 +130,15 @@ Android APK 输出到：
 src-tauri/gen/android/app/build/outputs/apk/universal/release/
 ```
 
-本项目已经在 `release/` 提供 Windows 的可直接运行版本：
+GitHub Release：[拾字 GlyphTrace 1.0.0](https://github.com/pdcxs/GlyphTrace/releases/tag/v1.0.0)
 
-- `release/GlyphTrace_1.0.0_x64-setup.exe` — 中文 NSIS 安装包（当前用户安装）
-- `release/GlyphTrace.exe` — 免安装便携版
+- `GlyphTrace-1.0.0-android-universal-debug-signed.apk` — Android 通用 APK（调试签名）
+- `GlyphTrace-1.0.0-windows-x64-setup.exe` — Windows 安装包
+- `GlyphTrace-1.0.0-windows-x64-portable.exe` — Windows 免安装版
+- `GlyphTrace-1.0.0-macos-universal.dmg` — macOS 通用安装包
+- `SHA256SUMS.txt` — 校验文件
 
-安装包未做代码签名，Windows SmartScreen 可能显示“未知发布者”；选择“更多信息 → 仍要运行”即可。
+安装包未做商业代码签名，Windows SmartScreen 或 macOS Gatekeeper 可能提示未知开发者。
 
 ## Android 签名
 
@@ -251,7 +254,7 @@ src/
 src-tauri/                     Tauri 2 配置与 Rust 入口
 src-tauri/gen/android/         Android Studio 工程
 examples/                       自定义词库导入示例
-release/                        本地构建的 Windows 安装包
+release/                        本地保存的发布产物（gitignored）
 assets/                         应用图标源文件
 ```
 
