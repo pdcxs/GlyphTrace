@@ -1,0 +1,15 @@
+* text=auto
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.jar binary
+*.exe binary
+*.dll binary
+
+src-tauri/gen/android/gradlew text eol=lf
+*.bat text eol=crlf

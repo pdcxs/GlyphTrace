@@ -1,0 +1,416 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22"
+  PNPM_VERSION: "10"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Setup Java 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-37 build-tools;37.0.0"
+          log-accepted-android-sdk-licenses: false
+
+      - name: Setup Android NDK r29
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r29
+          link-to-sdk: true
+          local-cache: true
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Android Rust targets
+        run: |
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            i686-linux-android \
+            x86_64-linux-android
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: android
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Configure Android signing
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          rm -f src-tauri/gen/android/keystore.properties
+
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            if [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ] || [ -n "$ANDROID_STORE_PASSWORD" ]; then
+              echo "::error::Android signing is only partially configured. Set ANDROID_KEYSTORE_BASE64 as well, or remove all Android signing secrets."
+              exit 1
+            fi
+            echo "::warning::Android signing secrets are not configured. The APK will be signed with the Android debug key and marked as such."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ] || [ -z "$ANDROID_STORE_PASSWORD" ]; then
+            echo "::error::Set all four secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD and ANDROID_STORE_PASSWORD."
+            exit 1
+          fi
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/glyphtrace-upload.jks"
+          chmod 600 "$RUNNER_TEMP/glyphtrace-upload.jks"
+          {
+            printf 'storeFile=%s\n' "$RUNNER_TEMP/glyphtrace-upload.jks"
+            printf 'keyAlias=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'storePassword=%s\n' "$ANDROID_STORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$ANDROID_KEY_PASSWORD"
+          } > src-tauri/gen/android/keystore.properties
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure fallback debug keystore
+        if: ${{ steps.signing.outputs.configured != 'true' }}
+        shell: bash
+        run: |
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build Android APK
+        env:
+          CI: "true"
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          chmod +x src-tauri/gen/android/gradlew
+          pnpm tauri android build --apk
+
+      - name: Collect and verify APK
+        id: apk
+        shell: bash
+        env:
+          ANDROID_SIGNING_CONFIGURED: ${{ steps.signing.outputs.configured }}
+        run: |
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json', 'utf8')).version")
+          APK_DIR=src-tauri/gen/android/app/build/outputs/apk
+
+          echo "APK inventory:"
+          find "$APK_DIR" -type f -name '*.apk' -exec ls -lh {} \; || true
+
+          APK=$(find "$APK_DIR" -type f -name '*.apk' | grep '/universal/' | head -n 1 || true)
+          if [ -z "$APK" ]; then
+            APK=$(find "$APK_DIR" -type f -name '*release*.apk' | head -n 1 || true)
+          fi
+          if [ -z "$APK" ]; then
+            APK=$(find "$APK_DIR" -type f -name '*.apk' | head -n 1 || true)
+          fi
+          if [ -z "$APK" ]; then
+            echo "::error::No APK was produced by the Android build."
+            exit 1
+          fi
+
+          SUFFIX=""
+          if [ "$ANDROID_SIGNING_CONFIGURED" != "true" ]; then
+            SUFFIX="-debug-signed"
+          fi
+
+          mkdir -p release-assets
+          OUT="release-assets/GlyphTrace-${VERSION}-android-universal${SUFFIX}.apk"
+          cp "$APK" "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::warning::apksigner was not found; skipping APK signature verification."
+          else
+            "$APKSIGNER" verify --print-certs "$OUT"
+          fi
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-apk
+          path: ${{ steps.apk.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: windows
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build NSIS installer
+        run: pnpm tauri build --bundles nsis
+
+      - name: Collect Windows artifacts
+        shell: bash
+        run: |
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json', 'utf8')).version")
+          mkdir -p release-assets
+
+          SETUP=$(find src-tauri/target/release/bundle/nsis -type f -name '*.exe' | head -n 1)
+          if [ -z "$SETUP" ]; then
+            echo "::error::No NSIS installer was produced."
+            exit 1
+          fi
+          cp "$SETUP" "release-assets/GlyphTrace-${VERSION}-windows-x64-setup.exe"
+
+          PORTABLE=$(find src-tauri/target/release -maxdepth 1 -type f -iname 'glyphtrace.exe' | head -n 1)
+          if [ -n "$PORTABLE" ]; then
+            cp "$PORTABLE" "release-assets/GlyphTrace-${VERSION}-windows-x64-portable.exe"
+          fi
+
+          ls -lh release-assets
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installers
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS universal DMG
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Apple universal targets
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: macos-universal
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build universal DMG
+        run: pnpm tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: Collect macOS artifact
+        shell: bash
+        run: |
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json', 'utf8')).version")
+          mkdir -p release-assets
+
+          DMG=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -type f -name '*.dmg' | head -n 1)
+          if [ -z "$DMG" ]; then
+            echo "::error::No DMG was produced."
+            exit 1
+          fi
+          cp "$DMG" "release-assets/GlyphTrace-${VERSION}-macos-universal.dmg"
+
+          ls -lh release-assets
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-dmg
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs:
+      - android
+      - windows
+      - macos
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Resolve version and release tag
+        shell: bash
+        run: |
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json', 'utf8')).version")
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+            if [ "${TAG#v}" != "$VERSION" ]; then
+              echo "::error::Tag $TAG does not match src-tauri/tauri.conf.json version $VERSION."
+              exit 1
+            fi
+          else
+            TAG="v$VERSION"
+          fi
+
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Releasing $TAG for version $VERSION"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          cd release-assets
+          : > SHA256SUMS.txt
+          for file in *; do
+            if [ "$file" = "SHA256SUMS.txt" ]; then
+              continue
+            fi
+            sha256sum "$file" >> SHA256SUMS.txt
+          done
+          ls -lh
+
+      - name: Prepare release notes
+        shell: bash
+        run: |
+          cat > release-notes.md <<EOF
+          # 拾字 · GlyphTrace ${VERSION}
+
+          > 把会认的字，重新写会。
+
+          本次发布包含 Android APK、Windows 安装包和 macOS 通用安装包。内置 200 个常用书面词，支持自定义词库与 JSON / CSV / TSV 导入。所有学习数据仅保存在本机。
+
+          ## 下载
+
+          | 平台 | 文件 |
+          | --- | --- |
+          | Android | \`GlyphTrace-${VERSION}-android-universal.apk\` 或带 \`-debug-signed\` 的调试签名包 |
+          | Windows x64 | \`GlyphTrace-${VERSION}-windows-x64-setup.exe\` / 便携版 |
+          | macOS（Intel + Apple Silicon） | \`GlyphTrace-${VERSION}-macos-universal.dmg\` |
+
+          ## 安装说明
+
+          - **Android**：允许“安装未知应用”后打开 APK。未配置 Android 签名 secrets 时，文件名会带 \`-debug-signed\`，仅供测试；配置签名后会生成稳定签名的正式 APK。若更新安装提示签名冲突，请先卸载旧版本（本地学习数据会被清除）。
+          - **Windows**：运行 \`setup.exe\`。安装包未做代码签名，SmartScreen 可能提示“未知发布者”，选择“更多信息 → 仍要运行”。
+          - **macOS**：安装包未签名、未公证。若系统阻止打开，请右键应用选择“打开”，或执行 \`xattr -dr com.apple.quarantine /Applications/GlyphTrace.app\`。
+
+          校验文件：\`SHA256SUMS.txt\`。
+          EOF
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: 拾字 GlyphTrace ${{ env.VERSION }}
+          body_path: release-notes.md
+          files: release-assets/*
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          make_latest: true
+          target_commitish: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+
