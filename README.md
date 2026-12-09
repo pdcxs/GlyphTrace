@@ -84,7 +84,7 @@ Android 开发环境要求与 Tauri 2.13 模板一致：
 | 依赖 | 版本 |
 | --- | --- |
 | JDK | 25 |
-| Android SDK Platform | 37 |
+| Android SDK Platform | 37.0 |
 | Android NDK | 29 |
 | Gradle | 9.9.2（wrapper 已内置） |
 | Rust Android targets | `aarch64-linux-android`、`armv7-linux-androideabi`、`i686-linux-android`、`x86_64-linux-android` |

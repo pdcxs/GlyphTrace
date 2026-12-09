@@ -49,8 +49,15 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: "platform-tools platforms;android-37 build-tools;37.0.0"
+          packages: "platform-tools platforms;android-37.0 build-tools;37.0.0"
           log-accepted-android-sdk-licenses: false
+
+      - name: Link Android API 37 platform directory
+        shell: bash
+        run: |
+          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+          fi
 
       - name: Setup Android NDK r29
         id: setup-ndk
