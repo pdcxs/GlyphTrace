@@ -1,6 +1,6 @@
 [package]
 name = "glyphtrace"
-version = "1.0.0"
+version = "1.1.0"
 description = "拾字 GlyphTrace — 手写生词与记忆曲线复习"
 authors = ["GlyphTrace"]
 edition = "2024"

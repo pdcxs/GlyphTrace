@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 /release/
+/src-tauri/gen/apple/
 
 # Editor directories and files
 .vscode/*

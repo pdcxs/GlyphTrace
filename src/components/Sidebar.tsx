@@ -4,6 +4,7 @@ import {
   IconFlame,
   IconRepeat,
   IconWriting,
+  IconX,
 } from "@tabler/icons-react";
 import { addDays, toDateKey, weekdayShort } from "../lib/dates";
 import type { PageKey } from "../types";
@@ -17,6 +18,7 @@ interface SidebarProps {
   activeDates: string[];
   onNavigate: (page: PageKey) => void;
   onReview: () => void;
+  onClose: () => void;
 }
 
 const NAV_ITEMS: Array<{
@@ -39,6 +41,7 @@ export function Sidebar({
   activeDates,
   onNavigate,
   onReview,
+  onClose,
 }: SidebarProps) {
   const today = new Date();
   const activity = new Set(activeDates);
@@ -62,6 +65,14 @@ export function Sidebar({
           <span className="brand-cn">拾字</span>
           <span className="brand-en">GLYPH TRACE</span>
         </div>
+        <button
+          type="button"
+          className="sidebar-close"
+          aria-label="关闭导航"
+          onClick={onClose}
+        >
+          <IconX size={18} stroke={1.9} />
+        </button>
       </div>
 
       <p className="brand-motto">把会认的字，重新写会。</p>
@@ -143,7 +154,7 @@ export function Sidebar({
       </button>
 
       <div className="side-footer">
-        <span>GlyphTrace v1.0</span>
+        <span>GlyphTrace v1.1</span>
         <span>字迹与进度只存本机</span>
       </div>
     </aside>

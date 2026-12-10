@@ -293,7 +293,7 @@ export function PracticePage({
                       leftSection={<IconBookmarkPlus size={17} stroke={1.8} />}
                       onClick={handleForgot}
                     >
-                      {inNotebook ? "还没记住，下一词" : "还没记住，收入生词本"}
+                      {inNotebook ? "没写对，下一题" : "没写对，收入生词本"}
                     </Button>
                     <Button
                       className="primary-action"
@@ -301,33 +301,25 @@ export function PracticePage({
                       leftSection={<IconCheck size={18} stroke={2} />}
                       onClick={() => handleResult("known")}
                     >
-                      我会写，下一词
+                      写对了，下一题
                     </Button>
                   </>
                 ) : (
-                  <>
-                    <Button
-                      className="reveal-button"
-                      variant="default"
-                      leftSection={<IconEye size={17} stroke={1.8} />}
-                      onClick={() => setRevealed(true)}
-                    >
-                      想不起来，看答案
-                    </Button>
-                    <Button
-                      className="primary-action"
-                      color="ink"
-                      leftSection={<IconCheck size={18} stroke={2} />}
-                      onClick={() => handleResult("known")}
-                    >
-                      我写出来了
-                    </Button>
-                  </>
+                  <Button
+                    className="primary-action"
+                    color="ink"
+                    leftSection={<IconEye size={17} stroke={1.8} />}
+                    onClick={() => setRevealed(true)}
+                  >
+                    写完了，显示答案
+                  </Button>
                 )}
               </div>
 
               <p className="self-check-note">
-                拾字不做自动识别。写得好不好，由你对照答案，自己说了算。
+                {revealed
+                  ? "对照答案自行判断：写对了就进入下一题，没写对就收入生词本。"
+                  : "点击按钮后才会显示答案。拾字不做自动识别，由你自己判断。"}
               </p>
             </Paper>
           ) : (

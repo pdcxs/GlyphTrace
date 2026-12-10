@@ -322,6 +322,102 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  ios:
+    name: iOS unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add iOS Rust target
+        run: rustup target add aarch64-apple-ios
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: ios
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Ensure iOS build tools
+        shell: bash
+        run: |
+          if ! command -v pod >/dev/null 2>&1; then
+            brew install cocoapods
+          fi
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodebuild -version
+
+      - name: Generate iOS Xcode project
+        env:
+          CI: "true"
+        run: pnpm tauri ios init --ci
+
+      - name: Apply iOS app icon
+        run: pnpm tauri icon assets/glyphtrace-icon.png --ios-color "#ffffff"
+
+      - name: Build unsigned IPA
+        env:
+          CI: "true"
+        run: pnpm tauri ios build --no-sign --target aarch64 --ci --build-number "${{ github.run_number }}"
+
+      - name: Collect and verify iOS artifact
+        shell: bash
+        run: |
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json', 'utf8')).version")
+          IPA=$(find src-tauri/gen/apple/build -type f -name '*.ipa' | head -n 1)
+          if [ -z "$IPA" ]; then
+            echo "::error::No unsigned IPA was produced."
+            find src-tauri/gen/apple/build -maxdepth 4 -type f | head -n 80 || true
+            exit 1
+          fi
+          CHECK_DIR="$RUNNER_TEMP/ios-ipa-check"
+          rm -rf "$CHECK_DIR"
+          mkdir -p "$CHECK_DIR"
+          unzip -q "$IPA" -d "$CHECK_DIR"
+          APP=$(find "$CHECK_DIR/Payload" -maxdepth 1 -type d -name '*.app' | head -n 1)
+          if [ -z "$APP" ]; then
+            echo "::error::The IPA does not contain a Payload app bundle."
+            exit 1
+          fi
+          if [ -d "$APP/_CodeSignature" ] || [ -f "$APP/embedded.mobileprovision" ]; then
+            echo "::error::Expected an unsigned IPA, but a signature or provisioning profile was found."
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP/Info.plist" || true
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          mkdir -p release-assets
+          cp "$IPA" "release-assets/GlyphTrace-${VERSION}-ios-unsigned.ipa"
+          unzip -l "$IPA" | head -n 30
+          ls -lh release-assets
+
+      - name: Upload iOS artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-ipa
+          path: release-assets/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
@@ -329,6 +425,7 @@ jobs:
       - android
       - windows
       - macos
+      - ios
     permissions:
       contents: write
       actions: read
@@ -387,7 +484,7 @@ jobs:
 
           > 把会认的字，重新写会。
 
-          本次发布包含 Android APK、Windows 安装包和 macOS 通用安装包。内置 200 个常用书面词，支持自定义词库与 JSON / CSV / TSV 导入。所有学习数据仅保存在本机。
+          本次发布包含 Android APK、Windows 安装包、macOS 通用安装包和 iOS 未签名 IPA。内置 200 个常用书面词，支持自定义词库与 JSON / CSV / TSV 导入。所有学习数据仅保存在本机。
 
           ## 下载
 
@@ -396,12 +493,14 @@ jobs:
           | Android | \`GlyphTrace-${VERSION}-android-universal.apk\` 或带 \`-debug-signed\` 的调试签名包 |
           | Windows x64 | \`GlyphTrace-${VERSION}-windows-x64-setup.exe\` / 便携版 |
           | macOS（Intel + Apple Silicon） | \`GlyphTrace-${VERSION}-macos-universal.dmg\` |
+          | iPhone / iPad | \`GlyphTrace-${VERSION}-ios-unsigned.ipa\` |
 
           ## 安装说明
 
           - **Android**：允许“安装未知应用”后打开 APK。未配置 Android 签名 secrets 时，文件名会带 \`-debug-signed\`，仅供测试；配置签名后会生成稳定签名的正式 APK。若更新安装提示签名冲突，请先卸载旧版本（本地学习数据会被清除）。
           - **Windows**：运行 \`setup.exe\`。安装包未做代码签名，SmartScreen 可能提示“未知发布者”，选择“更多信息 → 仍要运行”。
           - **macOS**：安装包未签名、未公证。若系统阻止打开，请右键应用选择“打开”，或执行 \`xattr -dr com.apple.quarantine /Applications/GlyphTrace.app\`。
+          - **iPhone / iPad**：IPA 未使用 Apple 开发者证书签名，不能直接安装。请使用 Sideloadly、AltStore 等工具以你的 Apple ID 重签后侧载，或在 Mac 上用 Xcode 打开 iOS 工程运行。
 
           校验文件：\`SHA256SUMS.txt\`。
           EOF
@@ -419,5 +518,18 @@ jobs:
           target_commitish: ${{ github.sha }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Delete previous release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIOUS_TAG: v1.0.0
+        run: |
+          if gh release view "$PREVIOUS_TAG" >/dev/null 2>&1; then
+            gh release delete "$PREVIOUS_TAG" --yes --cleanup-tag
+            echo "Deleted old release $PREVIOUS_TAG."
+          else
+            echo "No previous release $PREVIOUS_TAG to delete."
+          fi
 
 

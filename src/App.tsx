@@ -357,6 +357,7 @@ export default function App() {
           activeDates={activeDates}
           onNavigate={navigate}
           onReview={startReview}
+          onClose={() => setNavOpen(false)}
         />
         {navOpen ? (
           <button
